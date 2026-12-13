@@ -105,3 +105,22 @@ func TestWizardFile(t *testing.T) {
 		t.Error(shortPorts("127.0.0.1:8080->80/tcp, 9000/tcp"))
 	}
 }
+
+func TestDetailMenampilkanFolderComposeDanLokasiVolume(t *testing.T) {
+	info, err := sysdocker.ParseInspect(`[{"Name": "/shop_db", "State": {"Status": "running", "Running": true},
+	  "Config": {"Image": "postgres:17", "Labels": {"com.docker.compose.project": "shop", "com.docker.compose.service": "db",
+	    "com.docker.compose.project.working_dir": "/srv/shop", "com.docker.compose.project.config_files": "/srv/shop/compose.yml"}},
+	  "Mounts": [{"Type": "volume", "Name": "shop_dbdata", "Source": "/var/lib/docker/volumes/shop_dbdata/_data", "Destination": "/var/lib/postgresql/data", "RW": true},
+	             {"Type": "bind", "Source": "/srv/shop/init", "Destination": "/docker-entrypoint-initdb.d", "RW": false}]}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &detailModel{name: "shop_db", info: info}
+	view := ansi.Strip(strings.Join(m.lines(160), "\n"))
+	for _, want := range []string{"shop, service db", "/srv/shop/compose.yml", "cd /srv/shop && docker compose ps",
+		"/var/lib/docker/volumes/shop_dbdata/_data", "folder server /srv/shop/init → /docker-entrypoint-initdb.d (hanya baca)"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("detail tidak memuat %q:\n%s", want, view)
+		}
+	}
+}

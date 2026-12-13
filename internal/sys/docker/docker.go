@@ -62,6 +62,53 @@ func (c Container) Label(name string) string {
 // ComposeProject adalah nama project compose yang mengelola container ini (kosong bila tidak ada).
 func (c Container) ComposeProject() string { return c.Label("com.docker.compose.project") }
 
+// Compose adalah asal-usul container yang dibuat `docker compose up`, dibaca dari label yang
+// ditempelkan compose sendiri: project, service, folder tempat compose dijalankan, dan file-nya.
+type Compose struct {
+	Project string
+	Service string
+	Dir     string   // com.docker.compose.project.working_dir
+	Files   []string // com.docker.compose.project.config_files (bisa lebih dari satu, dipisah koma)
+}
+
+// Label compose yang dibaca.
+const (
+	LabelComposeProject = "com.docker.compose.project"
+	LabelComposeService = "com.docker.compose.service"
+	LabelComposeDir     = "com.docker.compose.project.working_dir"
+	LabelComposeFiles   = "com.docker.compose.project.config_files"
+)
+
+// ComposeFromLabels membaca info compose dari peta label (docker inspect).
+func ComposeFromLabels(labels map[string]string) Compose {
+	c := Compose{Project: labels[LabelComposeProject], Service: labels[LabelComposeService], Dir: labels[LabelComposeDir]}
+	for _, f := range strings.Split(labels[LabelComposeFiles], ",") {
+		if f = strings.TrimSpace(f); f != "" {
+			c.Files = append(c.Files, f)
+		}
+	}
+	return c
+}
+
+// ComposeCommand adalah command compose untuk project ini yang bisa dijalankan dari mana saja.
+func (c Compose) ComposeCommand(sub string) string {
+	if c.Dir == "" {
+		return "docker compose -p " + run.QuoteShell(c.Project) + " " + sub
+	}
+	return "cd " + run.QuoteShell(c.Dir) + " && docker compose " + sub
+}
+
+// Compose membaca info compose dari kolom Labels `docker ps`. Label config_files bisa berisi koma,
+// sehingga kolom Labels (dipisah koma) tidak bisa memecahnya dengan pasti: hanya file pertama yang
+// dipercaya di sini. Untuk daftar file yang lengkap pakai ComposeFromLabels dari docker inspect.
+func (c Container) Compose() Compose {
+	out := Compose{Project: c.Label(LabelComposeProject), Service: c.Label(LabelComposeService), Dir: c.Label(LabelComposeDir)}
+	if f := c.Label(LabelComposeFiles); f != "" {
+		out.Files = []string{f}
+	}
+	return out
+}
+
 // Name adalah nama pertama container.
 func (c Container) Name() string {
 	name, _, _ := strings.Cut(c.Names, ",")
@@ -400,7 +447,7 @@ func (c Client) StopPlan(ct Container) run.Plan {
 	p := run.Single(c.cmd("Hentikan container "+ct.Name(), risk.Caution, "Layanan di container berhenti; data di dalamnya tetap ada dan bisa dijalankan lagi (docker start).",
 		[]run.Line{{Token: "docker stop", Meaning: "kirim SIGTERM, tunggu 10 detik, lalu SIGKILL bila belum berhenti"}}, "stop", ct.Name()))
 	if proj := ct.ComposeProject(); proj != "" {
-		p.Steps[0].Safer = "Container ini bagian project compose \"" + proj + "\"; untuk menghentikan semuanya pakai `docker compose stop` di direktori project."
+		p.Steps[0].Safer = "Container ini bagian project compose \"" + proj + "\"; untuk menghentikan semuanya: " + ct.Compose().ComposeCommand("stop")
 	}
 	return p
 }

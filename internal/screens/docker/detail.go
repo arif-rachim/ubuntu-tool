@@ -316,17 +316,30 @@ func (m *detailModel) lines(width int) []string {
 	if len(ports) > 0 {
 		field("Port", strings.Join(ports, ", "))
 	}
-	for _, mnt := range i.Mounts {
-		src := mnt.Source
-		kind := "direktori server"
-		if mnt.Type == "volume" {
-			src, kind = mnt.Name, "volume"
+	if cp := sysdocker.ComposeFromLabels(i.Config.Labels); cp.Project != "" {
+		svc := cp.Project
+		if cp.Service != "" {
+			svc += ", service " + cp.Service
 		}
+		field("Compose", svc)
+		field("Folder compose", cp.Dir)
+		field("File compose", strings.Join(cp.Files, ", "))
+		field("Kelola", cp.ComposeCommand("ps"))
+	}
+	for _, mnt := range i.Mounts {
 		mode := ""
 		if !mnt.RW {
 			mode = " (hanya baca)"
 		}
-		field("Data", kind+" "+src+" → "+mnt.Destination+mode)
+		switch mnt.Type {
+		case "volume":
+			field("Data", "volume "+mnt.Name+" → "+mnt.Destination+mode)
+			field("  di server", mnt.Source+" (hanya bisa dibaca root)")
+		case "bind":
+			field("Data", "folder server "+mnt.Source+" → "+mnt.Destination+mode)
+		default:
+			field("Data", mnt.Type+" "+mnt.Source+" → "+mnt.Destination+mode)
+		}
 	}
 	if i.HostConfig.Memory > 0 {
 		field("Batas RAM", fmt.Sprintf("%d MB", i.HostConfig.Memory/(1<<20)))

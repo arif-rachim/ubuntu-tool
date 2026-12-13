@@ -34,6 +34,19 @@ func (n Network) Builtin() bool {
 	return n.Name == "bridge" || n.Name == "host" || n.Name == "none"
 }
 
+// Label mengembalikan nilai satu label volume.
+func (v Volume) Label(name string) string {
+	for _, kv := range strings.Split(v.Labels, ",") {
+		if k, val, ok := strings.Cut(kv, "="); ok && k == name {
+			return val
+		}
+	}
+	return ""
+}
+
+// ComposeProject adalah project compose yang membuat volume ini (kosong bila dibuat manual).
+func (v Volume) ComposeProject() string { return v.Label(LabelComposeProject) }
+
 // ParseVolumes membaca output `docker volume ls --format '{{json .}}'`.
 func ParseVolumes(out string) []Volume { return parseLines[Volume](out) }
 

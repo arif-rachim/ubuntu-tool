@@ -143,3 +143,38 @@ func TestParseVolumeDanNetwork(t *testing.T) {
 		t.Errorf("network = %+v", ns)
 	}
 }
+
+// Label compose menunjukkan folder tempat `docker compose up` dijalankan dan file yang dipakai.
+func TestComposeDariLabel(t *testing.T) {
+	cp := ComposeFromLabels(map[string]string{
+		LabelComposeProject: "shop", LabelComposeService: "db", LabelComposeDir: "/srv/shop",
+		LabelComposeFiles: "/srv/shop/compose.yml,/srv/shop/compose.prod.yml",
+	})
+	if cp.Dir != "/srv/shop" || cp.Service != "db" || len(cp.Files) != 2 || cp.Files[1] != "/srv/shop/compose.prod.yml" {
+		t.Errorf("compose = %+v", cp)
+	}
+	if got := cp.ComposeCommand("ps"); got != "cd /srv/shop && docker compose ps" {
+		t.Errorf("command = %q", got)
+	}
+	if got := (Compose{Project: "a b"}).ComposeCommand("stop"); got != "docker compose -p 'a b' stop" {
+		t.Errorf("tanpa folder = %q", got)
+	}
+	if got := (Compose{Project: "x", Dir: "/srv/x;rm -rf /"}).ComposeCommand("ps"); got != "cd '/srv/x;rm -rf /' && docker compose ps" {
+		t.Errorf("folder tidak dikutip: %q", got)
+	}
+
+	ct := Container{Names: "shop_db", Labels: "com.docker.compose.project=shop,com.docker.compose.project.working_dir=/srv/shop,com.docker.compose.service=db"}
+	if c := ct.Compose(); c.Dir != "/srv/shop" || c.Service != "db" {
+		t.Errorf("dari docker ps = %+v", c)
+	}
+	if safer := (Client{}).StopPlan(ct).Steps[0].Safer; !strings.Contains(safer, "cd /srv/shop && docker compose stop") {
+		t.Errorf("saran stop = %q", safer)
+	}
+}
+
+func TestVolumeLokasiDanProject(t *testing.T) {
+	vs := ParseVolumes(`{"Driver":"local","Labels":"com.docker.compose.project=shop,com.docker.compose.volume=dbdata","Mountpoint":"/var/lib/docker/volumes/shop_dbdata/_data","Name":"shop_dbdata","Scope":"local"}`)
+	if len(vs) != 1 || vs[0].Mountpoint != "/var/lib/docker/volumes/shop_dbdata/_data" || vs[0].ComposeProject() != "shop" {
+		t.Errorf("volume = %+v", vs)
+	}
+}
