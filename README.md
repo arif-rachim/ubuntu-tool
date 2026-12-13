@@ -21,6 +21,8 @@
 - **Nothing runs silently.** Every change shows the command, an explanation, its effect, a safer alternative and its risk level. Dangerous actions need a second confirmation.
 - **Lock-out guards.** Enabling the firewall automatically allows the SSH port; disabling password login is refused if no SSH key is set up yet; sshd changes are validated with `sshd -t` before the restart.
 - **sudo only when needed.** The password is asked for once by sudo itself; ubt never stores it.
+- **Several versions side by side.** A server with Ubuntu's PostgreSQL 16 and PGDG's 18 is read correctly; ubt picks the running cluster and you can switch at any time.
+- **Passwords never pass through ubt.** Registry login is left to `docker login`, PostgreSQL role passwords to `createuser --pwprompt` / `\password`; ubt only records the address and username.
 - **History.** Every command is recorded in `~/.config/ubt/history.log` (or `$XDG_CONFIG_HOME/ubt/history.log`, file mode 0600) and can be exported as a bash script. Secret contents are never logged.
 
 ## Modules
@@ -35,11 +37,12 @@
 | | Scheduling | Cron jobs and systemd timers explained in plain language, a wizard for new schedules |
 | | Packages (apt) | Security updates, search and install, fix broken packages, automatic updates |
 | 🌐 Network | Network & connectivity | "Why can't I connect" and "why is this port unreachable" wizards |
-| | Ports & processes | Which process uses which port, stop it safely |
+| | Ports & processes | Which process uses which port, how many connections are open and from where, the container behind a Docker-published port, stop it safely |
 | | Firewall (ufw) | Allow/deny with presets, delete rules, enable without cutting off SSH |
 | | Web & TLS | nginx reverse proxy, Let's Encrypt HTTPS, check the certificate of any domain |
 | 🔑 Access | Users & SSH | Add users, sudo, SSH keys, harden sshd |
-| 📦 Containers | Docker | Containers and images, interactive shell, commit, Dockerfile/compose wizard, run Python |
+| 📦 Containers | Docker | Run-container wizard (ports, volumes, env, workdir, command, limits), build and Nexus registry (login/push/pull), load/save images from files, volumes and networks, commit, inspect and recreate containers |
+| 🗄 Database | PostgreSQL | Install the chosen version (Ubuntu's or PGDG, e.g. 18), databases/roles/privileges, query editor with table/column suggestions and scrollable, filterable result tables, backups + automatic schedule, network access with matching ufw rules, connection and slow-query monitor, parameter tuning |
 | 📜 History | Command history | See what has been changed, export it as a script |
 
 The full plan and design notes are in [`docs/PLAN.md`](docs/PLAN.md) (Indonesian).
@@ -79,7 +82,7 @@ sudo make install     # installs to /usr/local/bin/ubt
 ```bash
 ubt                               # interactive menu
 ubt doctor [--json]               # which programs each module needs, and their apt packages
-ubt ports [--json]                # listening ports and their processes
+ubt ports [--json]                # listening ports, their processes and open connections
 ubt history [--last N] [--json]   # commands previously run through ubt
 ubt history export --last 20 > setup-server.sh
 ubt version [--json]
