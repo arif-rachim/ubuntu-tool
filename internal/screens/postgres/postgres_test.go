@@ -281,7 +281,7 @@ func TestBackupDanJadwal(t *testing.T) {
 	if !strings.Contains(confirm, "pg_dump -F c") || !strings.Contains(confirm, "toko-2026-09-22-0200.dump") {
 		t.Errorf("cadangkan:\n%s", confirm)
 	}
-	if !strings.Contains(confirm, "install -d -m 0750 -o postgres") {
+	if !strings.Contains(confirm, "install -d -m 2750 -o postgres -g pgbackup") {
 		t.Errorf("direktori cadangan tidak disiapkan:\n%s", confirm)
 	}
 
@@ -810,5 +810,29 @@ func TestHasilQueryNilaiBerbarisBanyakTidakMerusakTabel(t *testing.T) {
 	narrow := ansi.Strip(d.View(46, 30))
 	if !strings.Contains(narrow, "Jl. Merdeka 10") || strings.Contains(narrow, "…") {
 		t.Errorf("detail di layar sempit:\n%s", narrow)
+	}
+}
+
+func TestBackupAksesGrupDanBerkasLain(t *testing.T) {
+	dir := t.TempDir()
+	m := NewBackup(shared.Env{Now: func() time.Time { return time.Date(2026, 12, 13, 10, 15, 0, 0, time.UTC) }},
+		syspg.Client{}, []string{"toko"})
+	m.dir, m.user = dir, localUser{Name: "budi", Group: "budi", Home: "/home/budi"}
+
+	_, cmd := m.Update(testutil.Key("a"))
+	confirm := ansi.Strip(testutil.Run(cmd)[0].(nav.PushMsg).Screen.View(160, 60))
+	for _, want := range []string{"usermod -aG pgbackup budi", "install -d -m 2750 -o postgres -g pgbackup " + dir} {
+		if !strings.Contains(confirm, want) {
+			t.Errorf("akses grup tidak memuat %q:\n%s", want, confirm)
+		}
+	}
+
+	_, cmd = m.Update(nav.ResumedMsg{Result: ask.Result{ID: "pg-restore-file", Answers: ask.Answers{
+		"file": {Text: "/home/budi/toko.sql"}, "db": {Values: []string{"toko"}}, "clean": {Values: []string{ask.ValueNo}}}}})
+	confirm = ansi.Strip(testutil.Run(cmd)[0].(nav.PushMsg).Screen.View(160, 60))
+	for _, want := range []string{"/home/budi/toko.sql " + dir + "/toko-2026-12-13-101500.sql", "psql -X -v ON_ERROR_STOP=1"} {
+		if !strings.Contains(confirm, want) {
+			t.Errorf("pulihkan berkas lain tidak memuat %q:\n%s", want, confirm)
+		}
 	}
 }

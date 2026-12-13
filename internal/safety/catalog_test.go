@@ -236,6 +236,9 @@ func catalog() []entry {
 	add("pg.BackupRoles", pgc.BackupRolesPlan("/var/backups/postgresql", now))
 	add("pg.RestoreCustom", pgc.RestorePlan("/var/backups/postgresql/"+evil+".dump", evil, true, true))
 	add("pg.RestorePlain", pgc.RestorePlan("/var/backups/postgresql/toko.sql", "toko", false, false))
+	add("pg.Access", postgres.AccessPlan("/var/backups/postgresql", evil))
+	add("pg.RestoreFile", pgc.RestoreFilePlan("/home/budi/"+evil+".dump", "/var/backups/postgresql", evil, true, true, now))
+	add("pg.CopyToHome", postgres.CopyToHomePlan(postgres.BackupFile{Path: "/var/backups/postgresql/" + evil + ".dump", Name: evil + ".dump"}, "/home/budi", "budi", "budi"))
 	add("pg.BackupScript", run.Single(postgres.BackupSchedule{Databases: []string{evil, "toko"}, Dir: "/var/backups/postgresql", KeepDays: 7, Hour: 2}.ScriptCommand()))
 	add("pg.RemoteLocal", postgres.RemoteAccessPlan(cluster, postgres.ListenLocal, evil, evil, "", nil))
 	ufwRule := firewall.RulePlan("allow", firewall.Target{Port: "5432", Proto: "tcp", From: "10.8.0.4/32"}, "PostgreSQL 17/main (ubt)").Steps

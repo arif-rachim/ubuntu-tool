@@ -42,7 +42,7 @@
 | | Web & TLS | nginx reverse proxy, Let's Encrypt HTTPS, check the certificate of any domain |
 | 🔑 Access | Users & SSH | Add users, sudo, SSH keys, harden sshd |
 | 📦 Containers | Docker | Run-container wizard (ports, volumes, env, workdir, command, limits), build and Nexus registry (login/push/pull), load/save images from files, volumes and networks, commit, inspect and recreate containers |
-| 🗄 Database | PostgreSQL | Install the chosen version (Ubuntu's or PGDG, e.g. 18), databases/roles/privileges, query editor with table/column suggestions and scrollable, filterable result tables, backups + automatic schedule, network access with matching ufw rules, connection and slow-query monitor, parameter tuning |
+| 🗄 Database | PostgreSQL | Install the chosen version (Ubuntu's or PGDG, e.g. 18), databases/roles/privileges, query editor with table/column suggestions and scrollable, filterable result tables, backups + automatic schedule (readable without sudo by members of the `pgbackup` group, restore from any file such as an scp upload), network access with matching ufw rules, connection and slow-query monitor, parameter tuning |
 | 📜 History | Command history | See what has been changed, export it as a script |
 
 The full plan and design notes are in [`docs/PLAN.md`](docs/PLAN.md) (Indonesian).

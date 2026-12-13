@@ -3,6 +3,8 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -156,8 +158,9 @@ func TestPerintahBerjalanSebagaiPostgres(t *testing.T) {
 		c.PsqlPlan("toko"), c.BackupPlan("toko", "/var/backups/postgresql", "toko.dump", FormatCustom),
 	} {
 		for _, s := range p.Steps {
-			if s.Argv[0] == "install" {
-				continue // langkah penyiapan direktori
+			switch s.Argv[0] {
+			case "install", "groupadd", "chmod":
+				continue // penyiapan grup, direktori & izin berkas cadangan (sebagai root)
 			}
 			if s.Argv[0] != "runuser" || s.Argv[1] != "-u" || s.Argv[2] != "postgres" || s.Argv[3] != "--" {
 				t.Errorf("%s: tidak berjalan sebagai postgres: %v", p.Title, s.Argv)
@@ -290,7 +293,7 @@ func TestTunedChanged(t *testing.T) {
 func TestBackupScript(t *testing.T) {
 	s := BackupSchedule{Databases: []string{"toko", "arsip"}, Dir: "/var/backups/postgresql", KeepDays: 7, Hour: 2}
 	sc := s.Script()
-	for _, want := range []string{"set -euo pipefail", "umask 077", "pg_dump -F c", "toko", "arsip",
+	for _, want := range []string{"set -euo pipefail", "umask 027", "pg_dump -F c", "toko", "arsip",
 		"pg_dumpall --globals-only", "-mtime +$KEEP -delete", "KEEP=7"} {
 		if !strings.Contains(sc, want) {
 			t.Errorf("script tidak memuat %q:\n%s", want, sc)
@@ -599,5 +602,106 @@ func TestRunQueryMembacaHasil(t *testing.T) {
 	if _, err := (Client{}).RunQuery(context.Background(), f, "toko", "SELECT nam FROM pelanggan"); err == nil ||
 		!strings.Contains(err.Error(), "does not exist") {
 		t.Errorf("error = %v", err)
+	}
+}
+
+// Cadangan hanya boleh dibaca postgres dan grup pgbackup — tidak pernah terbuka untuk semua user.
+func TestCadanganHanyaUntukGrupPgbackup(t *testing.T) {
+	c := Client{}
+	now := time.Date(2026, 12, 13, 10, 15, 0, 0, time.UTC)
+	plans := []run.Plan{
+		c.BackupPlan("toko", DefaultBackupDir, "toko.dump", FormatCustom),
+		c.BackupRolesPlan(DefaultBackupDir, now),
+		AccessPlan(DefaultBackupDir, "budi"),
+		c.RestoreFilePlan("/home/budi/toko.dump", DefaultBackupDir, "toko", true, false, now),
+	}
+	for _, p := range plans {
+		joined := ""
+		for _, s := range p.Steps {
+			joined += " " + strings.Join(s.Argv, " ") + "\n"
+			for _, a := range s.Argv {
+				if a == "0777" || a == "0755" || a == "0644" || a == "o+r" || a == "a+r" {
+					t.Errorf("%s: izin terlalu longgar %q di %v", p.Title, a, s.Argv)
+				}
+			}
+		}
+		if !strings.Contains(joined, "install -d -m 2750 -o postgres -g pgbackup "+DefaultBackupDir) {
+			t.Errorf("%s: direktori tidak disiapkan 2750 postgres:pgbackup:\n%s", p.Title, joined)
+		}
+	}
+	if s := c.BackupPlan("toko", DefaultBackupDir, "toko.dump", FormatCustom).Steps; strings.Join(s[len(s)-1].Argv, " ") != "chmod 0640 "+DefaultBackupDir+"/toko.dump" {
+		t.Errorf("berkas cadangan tidak dijadikan 0640: %v", s[len(s)-1].Argv)
+	}
+
+	acc := AccessPlan(DefaultBackupDir, "budi")
+	var usermod []string
+	for _, s := range acc.Steps {
+		if s.Argv[0] == "usermod" {
+			usermod = s.Argv
+		}
+	}
+	if strings.Join(usermod, " ") != "usermod -aG pgbackup budi" {
+		t.Errorf("usermod = %v", usermod)
+	}
+	for _, s := range AccessPlan(DefaultBackupDir, "root").Steps {
+		if s.Argv[0] == "usermod" {
+			t.Errorf("root tidak perlu dimasukkan ke grup: %v", s.Argv)
+		}
+	}
+}
+
+// Berkas di home tidak bisa dibaca user postgres, jadi disalin dulu ke direktori cadangan.
+func TestRestoreDariBerkasLuar(t *testing.T) {
+	c := Client{}
+	now := time.Date(2026, 12, 13, 10, 15, 0, 0, time.UTC)
+	p := c.RestoreFilePlan("/home/budi/toko.dump", DefaultBackupDir, "toko_uji", true, false, now)
+	staged := DefaultBackupDir + "/toko-2026-12-13-101500.dump"
+	var stage, restore []string
+	for _, s := range p.Steps {
+		switch {
+		case s.Argv[0] == "install" && s.Argv[1] == "-m":
+			stage = s.Argv
+		case s.Argv[0] == "runuser":
+			restore = s.Argv
+		}
+	}
+	if strings.Join(stage, " ") != "install -m 0640 -o postgres -g pgbackup /home/budi/toko.dump "+staged {
+		t.Errorf("salin = %v", stage)
+	}
+	if len(restore) == 0 || restore[len(restore)-1] != staged || !strings.Contains(strings.Join(restore, " "), "pg_restore -d toko_uji") {
+		t.Errorf("pulihkan = %v", restore)
+	}
+	// Berkas yang sudah ada di direktori cadangan dipulihkan langsung, tanpa salinan.
+	direct := c.RestoreFilePlan(DefaultBackupDir+"/toko.dump", DefaultBackupDir, "toko", true, false, now)
+	if len(direct.Steps) != 1 || direct.Steps[0].Argv[0] != "runuser" {
+		t.Errorf("berkas di direktori cadangan tidak perlu disalin: %+v", direct.Steps)
+	}
+}
+
+func TestDetectFormat(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if got := DetectFormat(write("a.sql", "PGDMP\x01\x0e")); got != FormatCustom {
+		t.Errorf("custom berekstensi .sql = %s", got)
+	}
+	if got := DetectFormat(write("b.dump", "-- PostgreSQL database dump\n")); got != FormatPlain {
+		t.Errorf("teks berekstensi .dump = %s", got)
+	}
+	if got := DetectFormat(filepath.Join(dir, "tidak-ada.sql")); got != FormatPlain {
+		t.Errorf("tak terbaca .sql = %s", got)
+	}
+}
+
+func TestCopyToHomePlan(t *testing.T) {
+	f := BackupFile{Path: DefaultBackupDir + "/toko.dump", Name: "toko.dump"}
+	p := CopyToHomePlan(f, "/home/budi", "budi", "budi")
+	if got := strings.Join(p.Steps[0].Argv, " "); got != "install -m 0600 -o budi -g budi "+DefaultBackupDir+"/toko.dump /home/budi/toko.dump" {
+		t.Errorf("salin ke home = %s", got)
 	}
 }
