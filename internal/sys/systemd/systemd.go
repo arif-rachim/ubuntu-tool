@@ -108,9 +108,38 @@ func noSystemd(out string) bool {
 
 // List membaca semua service beserta status boot-nya, terurut: gagal, aktif, lalu sisanya.
 func List(ctx context.Context, r run.Runner, user bool) ([]Unit, error) {
+	units, _, err := list(ctx, r, user)
+	return units, err
+}
+
+// ListAll seperti List, ditambah service yang terpasang (punya file unit) tetapi belum dimuat
+// systemd — mis. service yang disabled dan belum pernah dijalankan sejak boot. Dipakai untuk
+// pencarian, supaya service yang baru dipasang paket tetap ketemu.
+func ListAll(ctx context.Context, r run.Runner, user bool) ([]Unit, error) {
+	units, states, err := list(ctx, r, user)
+	if err != nil {
+		return nil, err
+	}
+	known := map[string]bool{}
+	for _, u := range units {
+		known[u.Name] = true
+	}
+	var extra []Unit
+	for name, state := range states {
+		// Template (nama@.service) bukan service yang bisa dijalankan langsung.
+		if known[name] || strings.HasSuffix(name, "@.service") || state == "masked" {
+			continue
+		}
+		extra = append(extra, Unit{Name: name, Load: "not-loaded", Active: "inactive", Sub: "dead", FileState: state})
+	}
+	sort.Slice(extra, func(i, j int) bool { return extra[i].Name < extra[j].Name })
+	return append(units, extra...), nil
+}
+
+func list(ctx context.Context, r run.Runner, user bool) ([]Unit, map[string]string, error) {
 	out, stderr, err := r.Capture(ctx, run.Command{Argv: ListArgs(user)})
 	if noSystemd(stderr + out) {
-		return nil, ErrNoSystemd
+		return nil, nil, ErrNoSystemd
 	}
 	var units []Unit
 	if err == nil {
@@ -120,14 +149,15 @@ func List(ctx context.Context, r run.Runner, user bool) ([]Unit, error) {
 		text, stderr2, err2 := r.Capture(ctx, run.Command{Argv: append(scopeArgs(user), "list-units", "--type=service", "--all", "--no-legend", "--plain", "--full", "--no-pager")})
 		if err2 != nil {
 			if noSystemd(stderr2) {
-				return nil, ErrNoSystemd
+				return nil, nil, ErrNoSystemd
 			}
-			return nil, fmt.Errorf("systemctl gagal: %s", strings.TrimSpace(stderr+stderr2))
+			return nil, nil, fmt.Errorf("systemctl gagal: %s", strings.TrimSpace(stderr+stderr2))
 		}
 		units = ParseListUnitsText(text)
 	}
+	var states map[string]string
 	if files, _, err := r.Capture(ctx, run.Command{Argv: FilesArgs(user)}); err == nil {
-		states := ParseUnitFiles(files)
+		states = ParseUnitFiles(files)
 		for i := range units {
 			units[i].FileState = states[units[i].Name]
 		}
@@ -147,7 +177,7 @@ func List(ctx context.Context, r run.Runner, user bool) ([]Unit, error) {
 		}
 		return units[i].Name < units[j].Name
 	})
-	return units, nil
+	return units, states, nil
 }
 
 // ShowProperties adalah properti yang dibaca untuk detail unit.

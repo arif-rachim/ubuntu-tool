@@ -93,3 +93,44 @@ func TestActionFormSesuaiKondisi(t *testing.T) {
 		t.Error("stop/disable ssh harus berbahaya")
 	}
 }
+
+func TestPasangServiceBaru(t *testing.T) {
+	m := New(shared.Env{Runner: fakeRunner(), Now: time.Now})
+	m.Update(testutil.Run(m.Init())[0])
+
+	_, cmd := m.Update(testutil.Key("n"))
+	if _, ok := testutil.Run(cmd)[0].(nav.PushMsg); !ok {
+		t.Fatal("n tidak membuka wizard pasang service")
+	}
+	_, cmd = m.Update(nav.ResumedMsg{Result: ask.Result{ID: "service-new", Answers: ask.Answers{
+		"name": {Text: "toko-api"}, "command": {Text: "sh /srv/toko/start.sh"}, "workdir": {Text: "/srv/toko"},
+		"user": {Values: []string{userNew}}, "env": {Text: "PORT=3000, NODE_ENV=production"},
+		"restart": {Values: []string{"on-failure"}}, "start": {Values: []string{ask.ValueYes}},
+	}}})
+	confirm := ansi.Strip(testutil.Run(cmd)[0].(nav.PushMsg).Screen.View(160, 80))
+	for _, want := range []string{"useradd --system", "toko-api", "/etc/systemd/system/toko-api.service", "systemd-analyze verify",
+		"systemctl enable --now toko-api.service", "/sh /srv/toko/start.sh"} {
+		if !strings.Contains(confirm, want) {
+			t.Errorf("konfirmasi tidak memuat %q:\n%s", want, confirm)
+		}
+	}
+}
+
+func TestHapusHanyaUntukUnitBuatanAdmin(t *testing.T) {
+	pkg := ActionForm("nginx.service", systemd.Details{Props: map[string]string{"ActiveState": "active", "FragmentPath": "/usr/lib/systemd/system/nginx.service"}})
+	admin := ActionForm("toko-api.service", systemd.Details{Props: map[string]string{"ActiveState": "active", "FragmentPath": "/etc/systemd/system/toko-api.service"}})
+	opt := func(f ask.Form) *ask.Option {
+		for i, o := range f.Questions[0].Options {
+			if o.Value == actRemove {
+				return &f.Questions[0].Options[i]
+			}
+		}
+		return nil
+	}
+	if o := opt(pkg); o == nil || !strings.Contains(o.Disabled, "paket") {
+		t.Errorf("hapus unit paket harus dinonaktifkan: %+v", o)
+	}
+	if o := opt(admin); o == nil || o.Disabled != "" || o.Risk != risk.Dangerous {
+		t.Errorf("hapus unit admin: %+v", o)
+	}
+}

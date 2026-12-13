@@ -34,7 +34,7 @@
 | 💻 System | Resources | CPU/RAM/load/IO pressure explained, heaviest processes, renice and stop processes |
 | | Disk & storage | What is using space, deleted files still held open, guided clean-up, swapfile |
 | | Logs | Errors since boot, logs per service, follow logs live |
-| | Services (systemd) | Start/stop/restart/enable with warnings for critical services |
+| | Services (systemd) | Search, start/stop/restart/enable with warnings for critical services, install your own app as a service (wizard: command, folder, dedicated user, env, restart policy; validated with `systemd-analyze verify`), remove admin-made services (unit file backed up first) |
 | | Scheduling | Cron jobs and systemd timers explained in plain language, a wizard for new schedules |
 | | Packages (apt) | Security updates, search and install, fix broken packages, automatic updates |
 | 🌐 Network | Network & connectivity | "Why can't I connect" and "why is this port unreachable" wizards |

@@ -6,6 +6,7 @@ package safety
 
 import (
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/arif-rachim/ubuntu-tool/internal/run"
@@ -63,6 +64,12 @@ func catalog() []entry {
 		add("systemd."+act+".ssh", systemd.Plan(act, "ssh.service", false))
 		add("systemd."+act+".user", systemd.Plan(act, "app.service", true))
 	}
+	add("systemd.Install", systemd.InstallPlan(systemd.ServiceSpec{Name: evil, Description: evil, Command: "/usr/bin/" + evil + " " + evil,
+		User: evil, CreateUser: true, WorkDir: "/srv/" + evil, Env: []string{"A=" + evil}, EnvFile: "/srv/" + evil, Start: true}, false))
+	add("systemd.InstallOverwrite", systemd.InstallPlan(systemd.ServiceSpec{Name: "toko-api", Command: "/usr/bin/node server.js"}, true))
+	// Input yang mengandung / sudah ditolak RemovePlan (keluar dari /etc/systemd/system); sisanya tetap diuji.
+	flat := strings.ReplaceAll(evil, "/", "_")
+	add("systemd.Remove", must(systemd.RemovePlan(flat+".service", "/etc/systemd/system/"+flat+".service", now)))
 
 	// Proses & port
 	proc := procs.Process{PID: 4242, Name: evil, UID: 1000, User: "budi", Cmdline: []string{evil},
