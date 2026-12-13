@@ -57,7 +57,10 @@ type Inspect struct {
 	RestartCount int      `json:"RestartCount"`
 	Path         string   `json:"Path"`
 	Args         []string `json:"Args"`
+	ID           string   `json:"Id"`
+	ImageID      string   `json:"Image"` // sha256 image yang dipakai; nama image ada di Config.Image
 	State        struct {
+		Pid        int    `json:"Pid"` // PID proses utama container di server (0 bila berhenti)
 		Status     string `json:"Status"`
 		Running    bool   `json:"Running"`
 		OOMKilled  bool   `json:"OOMKilled"`
@@ -117,6 +120,106 @@ func ParseInspect(out string) (Inspect, error) {
 		return Inspect{}, errors.New("docker inspect tidak mengembalikan data")
 	}
 	return arr[0], nil
+}
+
+// ParseInspectAll membaca output `docker inspect A B C` (satu objek per container).
+func ParseInspectAll(out string) ([]Inspect, error) {
+	var arr []Inspect
+	err := json.Unmarshal([]byte(out), &arr)
+	return arr, err
+}
+
+// ImageInfo adalah ringkasan `docker inspect --type image`: dari mana image berasal.
+type ImageInfo struct {
+	ID          string   `json:"Id"`
+	RepoTags    []string `json:"RepoTags"`
+	RepoDigests []string `json:"RepoDigests"` // kosong = image dibuat di server ini (build/commit), belum pernah di-push/pull
+	Created     string   `json:"Created"`
+	Config      struct {
+		Labels map[string]string `json:"Labels"`
+	} `json:"Config"`
+}
+
+// Pulled melaporkan apakah image pernah diunduh dari / diunggah ke registry.
+func (i ImageInfo) Pulled() bool { return len(i.RepoDigests) > 0 }
+
+// Registry mengembalikan nama repository asal image tanpa digest, mis. "postgres" atau "nexus.local/app".
+func (i ImageInfo) Registry() string {
+	if len(i.RepoDigests) == 0 {
+		return ""
+	}
+	repo, _, _ := strings.Cut(i.RepoDigests[0], "@")
+	return repo
+}
+
+// SourceURL adalah alamat kode sumber yang ditempelkan pembuat image (label OCI standar).
+func (i ImageInfo) SourceURL() string {
+	for _, k := range []string{"org.opencontainers.image.source", "org.opencontainers.image.url", "org.label-schema.vcs-url"} {
+		if v := i.Config.Labels[k]; v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// ParseImageInfos membaca output `docker inspect --type image A B`.
+func ParseImageInfos(out string) ([]ImageInfo, error) {
+	var arr []ImageInfo
+	err := json.Unmarshal([]byte(out), &arr)
+	return arr, err
+}
+
+// ComposeService adalah bagian service dari `docker compose config --format json` yang menjelaskan
+// asal container: dibangun dari folder mana (build) atau memakai image apa.
+type ComposeService struct {
+	Image string `json:"image"`
+	User  string `json:"user"`
+	Build *struct {
+		Context    string `json:"context"`
+		Dockerfile string `json:"dockerfile"`
+	} `json:"-"`
+	RawBuild json.RawMessage `json:"build"`
+}
+
+// ParseComposeConfig membaca output `docker compose config --format json` menjadi peta service.
+// build bisa berupa objek {context, dockerfile} atau string berisi context saja.
+func ParseComposeConfig(out string) (map[string]ComposeService, error) {
+	var doc struct {
+		Services map[string]ComposeService `json:"services"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		return nil, err
+	}
+	for name, svc := range doc.Services {
+		if len(svc.RawBuild) > 0 && string(svc.RawBuild) != "null" {
+			b := &struct {
+				Context    string `json:"context"`
+				Dockerfile string `json:"dockerfile"`
+			}{}
+			var ctxOnly string
+			if json.Unmarshal(svc.RawBuild, &ctxOnly) == nil {
+				b.Context = ctxOnly
+			} else if err := json.Unmarshal(svc.RawBuild, b); err != nil {
+				continue
+			}
+			svc.Build = b
+		}
+		doc.Services[name] = svc
+	}
+	return doc.Services, nil
+}
+
+// ComposeConfigCommand membaca konfigurasi compose yang sudah digabung (hanya membaca, tidak
+// menjalankan apa pun). Argumen -f dan --project-directory diambil dari label container.
+func (c Client) ComposeConfigCommand(cp Compose) run.Command {
+	args := []string{"compose", "config", "--format", "json"}
+	if cp.Dir != "" {
+		args = append(args, "--project-directory", cp.Dir)
+	}
+	for _, f := range cp.Files {
+		args = append(args, "-f", f)
+	}
+	return c.Command(args...)
 }
 
 // ReadInspect membaca detail satu container.

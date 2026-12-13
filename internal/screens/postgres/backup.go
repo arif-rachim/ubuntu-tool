@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"fmt"
+	"os"
+	"os/user"
 	"strconv"
 	"strings"
 	"time"
@@ -32,6 +34,32 @@ type backupModel struct {
 	table    ui.Table
 	message  string
 	selected syspg.BackupFile
+	access   syspg.Access
+	user     localUser
+}
+
+// localUser adalah user yang memakai ubt: pemilik salinan cadangan di home, dan yang dimasukkan
+// ke grup pgbackup. Saat ubt dijalankan lewat sudo, yang dipakai user aslinya (SUDO_USER).
+type localUser struct {
+	Name, Group, Home string
+}
+
+func currentUser() localUser {
+	var u *user.User
+	if name := os.Getenv("SUDO_USER"); name != "" && os.Geteuid() == 0 {
+		u, _ = user.Lookup(name)
+	}
+	if u == nil {
+		u, _ = user.Current()
+	}
+	if u == nil {
+		return localUser{}
+	}
+	out := localUser{Name: u.Username, Group: u.Username, Home: u.HomeDir}
+	if g, err := user.LookupGroupId(u.Gid); err == nil {
+		out.Group = g.Name
+	}
+	return out
 }
 
 // NewBackup membuka layar cadangan & pemulihan.
@@ -43,12 +71,14 @@ func NewBackup(env shared.Env, c syspg.Client, dbs []string) *backupModel {
 		{Title: "Ukuran", Width: 10, Right: true},
 		{Title: "Dibuat", Width: 16, Flex: 1},
 	}}}
+	m.user = currentUser()
 	m.load()
 	return m
 }
 
 func (m *backupModel) load() {
 	m.files = syspg.FindBackups(m.dir)
+	m.access = syspg.CheckAccess(m.dir, m.user.Name)
 	rows := make([][]string, len(m.files))
 	for i, f := range m.files {
 		format := "custom"
@@ -72,7 +102,8 @@ func (m *backupModel) Title() string { return "Cadangan" }
 func (m *backupModel) Init() tea.Cmd { return nil }
 
 func (m *backupModel) Keys() []key.Binding {
-	return []key.Binding{b("c", "cadangkan sekarang"), b("enter", "pulihkan berkas"), b("o", "jadwal otomatis"), b("p", "cadangkan role")}
+	return []key.Binding{b("c", "cadangkan sekarang"), b("enter", "pulihkan berkas"), b("f", "pulihkan dari berkas lain"),
+		b("s", "salin ke home"), b("o", "jadwal otomatis"), b("p", "cadangkan role"), b("a", "akses grup "+syspg.BackupGroup)}
 }
 
 func (m *backupModel) HelpText() string {
@@ -80,7 +111,10 @@ func (m *backupModel) HelpText() string {
 		"Yang TIDAK ikut: role beserta passwordnya, karena itu milik seluruh cluster; cadangkan terpisah dengan pg_dumpall --globals-only (tombol p). " +
 		"Format custom (.dump) lebih kecil dan saat dipulihkan bisa dipilih sebagian; format .sql bisa dibuka dengan editor teks. " +
 		"Cadangan yang belum pernah diuji pulih belum bisa disebut cadangan — sesekali pulihkan ke database uji. " +
-		"Daftar di bawah kosong bila direktori cadangan hanya bisa dibaca user postgres (izin 0750); isinya tetap ada. " +
+		"Direktori cadangan berizin 2750 milik postgres:" + syspg.BackupGroup + ": hanya postgres dan anggota grup " + syspg.BackupGroup +
+		" yang bisa membacanya, karena isinya seluruh data dan hash password. Tombol a memasukkanmu ke grup itu (berlaku setelah login ulang). " +
+		"Tombol f memulihkan berkas dari mana saja, mis. hasil scp di home: berkasnya disalin dulu ke direktori cadangan karena user postgres tidak bisa membaca /home. " +
+		"Tombol s menyalin cadangan ke home-mu supaya mudah diunduh dengan scp. " +
 		"Command setara: sudo -u postgres pg_dump -F c -f BERKAS NAMADB"
 }
 
@@ -106,6 +140,14 @@ func (m *backupModel) Update(msg tea.Msg) (nav.Screen, tea.Cmd) {
 			return m.confirm(m.client.BackupRolesPlan(m.dir, m.now()))
 		case "o":
 			return m, nav.Push(ask.New(ScheduleForm(m.dbs, m.dir)))
+		case "a":
+			return m.confirm(syspg.AccessPlan(m.dir, m.user.Name))
+		case "f":
+			return m, nav.Push(ask.New(RestoreFileForm(m.dbs)))
+		case "s":
+			if m.table.Cursor < len(m.files) && m.user.Home != "" {
+				return m.confirm(syspg.CopyToHomePlan(m.files[m.table.Cursor], m.user.Home, m.user.Name, m.user.Group))
+			}
 		case "enter":
 			if m.table.Cursor < len(m.files) {
 				m.selected = m.files[m.table.Cursor]
@@ -133,6 +175,11 @@ func (m *backupModel) resumed(res any) (nav.Screen, tea.Cmd) {
 		case "pg-restore":
 			db := strings.TrimSpace(a["db"].Value())
 			return m.confirm(m.client.RestorePlan(m.selected.Path, db, m.selected.Custom(), a["clean"].Yes()))
+		case "pg-restore-file":
+			src := strings.TrimSpace(a["file"].Value())
+			db := strings.TrimSpace(a["db"].Value())
+			custom := syspg.DetectFormat(src) == syspg.FormatCustom
+			return m.confirm(m.client.RestoreFilePlan(src, m.dir, db, custom, a["clean"].Yes(), m.now()))
 		case "pg-schedule":
 			return m.scheduleBackup(a)
 		}
@@ -140,6 +187,9 @@ func (m *backupModel) resumed(res any) (nav.Screen, tea.Cmd) {
 		if r.Approved {
 			if r.OK() {
 				m.message = "✓ " + r.Plan.Title + " selesai."
+				if strings.HasPrefix(r.Plan.Title, "Atur akses grup") && os.Geteuid() != 0 {
+					m.message += " Keluar lalu login lagi (atau jalankan: newgrp " + syspg.BackupGroup + ") supaya grupnya berlaku."
+				}
 			} else {
 				m.message = "✗ " + r.Plan.Title + " gagal. Lihat output untuk penyebabnya."
 			}
@@ -169,7 +219,8 @@ func (m *backupModel) scheduleBackup(a ask.Answers) (nav.Screen, tea.Cmd) {
 		User:        syspg.SuperUser,
 		Freq:        schedule.Frequency{Kind: "daily", Hour: hour},
 	})
-	steps := append([]run.Command{spec.ScriptCommand()}, cron.Steps...)
+	steps := append(spec.PrepareCommands(), spec.ScriptCommand())
+	steps = append(steps, cron.Steps...)
 	return m.confirm(run.Plan{Title: "Pasang cadangan otomatis harian", Steps: steps})
 }
 
@@ -181,10 +232,18 @@ func (m *backupModel) View(width, height int) string {
 	}
 	top := strings.Join(lines, "\n")
 	if len(m.files) == 0 {
-		return top + "\n" + ui.EmptyState("Belum ada berkas cadangan di direktori ini",
-			"Direktori cadangan hanya bisa dibaca user postgres, jadi daftar ini bisa kosong walau berkasnya ada. "+
-				"Periksa dengan: sudo ls -l "+m.dir,
-			"tekan c untuk mencadangkan sekarang, atau o untuk memasang jadwal harian", width)
+		title, cause, hint := "Belum ada berkas cadangan di direktori ini", "",
+			"tekan c untuk mencadangkan sekarang, o untuk jadwal harian, atau f untuk memulihkan berkas dari tempat lain"
+		switch {
+		case m.access.NeedsRelogin():
+			title = "Kamu sudah anggota grup " + syspg.BackupGroup + ", tapi sesi ini belum"
+			cause = "Grup baru berlaku setelah login ulang. Keluar dari SSH lalu masuk lagi, atau jalankan: newgrp " + syspg.BackupGroup + " lalu buka ubt lagi."
+		case !m.access.Readable:
+			title = "Isi direktori cadangan tidak bisa kamu baca"
+			cause = "Direktori ini hanya untuk user postgres dan anggota grup " + syspg.BackupGroup + ", karena berisi seluruh data. Berkasnya tetap ada; periksa dengan: sudo ls -l " + m.dir
+			hint = "tekan a untuk memasukkanmu ke grup " + syspg.BackupGroup + " (bukan membuka direktori untuk semua user)"
+		}
+		return top + "\n" + ui.EmptyState(title, cause, hint, width)
 	}
 	return ui.FitHeight(top+"\n"+m.table.View(width, height-lipgloss.Height(top)), width, height)
 }
@@ -200,16 +259,20 @@ func BackupForm(dbs []string, dir string, now time.Time) ask.Form {
 			{Value: syspg.FormatPlain, Label: "SQL teks (.sql)", Description: "Berisi perintah SQL biasa; bisa dibaca & diedit, tetapi lebih besar dan pemulihannya selalu utuh."},
 		}},
 		{ID: "dir", Header: "Direktori", Kind: ask.Text, Prompt: "Simpan di direktori mana?", Default: []string{dir}, Validate: syspg.ValidBackupDir,
-			Help: "Direktori dibuat dengan izin 0750 milik user postgres bila belum ada. Salin berkasnya ke server lain supaya cadangan tidak ikut hilang bila server ini rusak."},
+			Help: "Direktori dibuat 2750 milik postgres:" + syspg.BackupGroup + " bila belum ada. Salin berkasnya ke server lain supaya cadangan tidak ikut hilang bila server ini rusak."},
 	}}
 }
 
 // RestoreForm menanyakan ke database mana cadangan dipulihkan.
 func RestoreForm(f syspg.BackupFile, dbs []string) ask.Form {
+	example := f.DB
+	if example == "" {
+		example = "namadb"
+	}
 	return ask.Form{ID: "pg-restore", Title: "Pulihkan " + f.Name, Questions: []ask.Question{
 		{ID: "db", Header: "Tujuan", Kind: ask.Single, Other: true, Options: options(dbs, nil), Default: def(f.DB), Validate: syspg.ValidIdent,
 			Prompt: "Pulihkan ke database mana?",
-			Help: "Database tujuan harus sudah ada. Paling aman: buat database baru yang kosong (mis. " + f.DB + "_uji), pulihkan ke sana, " +
+			Help: "Database tujuan harus sudah ada. Paling aman: buat database baru yang kosong (mis. " + example + "_uji), pulihkan ke sana, " +
 				"periksa isinya, baru dipakai."},
 		{ID: "clean", Header: "Timpa", Kind: ask.Confirm, Default: []string{ask.ValueNo},
 			Prompt: "Hapus dulu tabel yang namanya sama di database tujuan?",
@@ -218,6 +281,18 @@ func RestoreForm(f syspg.BackupFile, dbs []string) ask.Form {
 				{Label: "Tidak, tambahkan saja", Description: "Cocok untuk database tujuan yang masih kosong. Bila tabelnya sudah ada, pemulihan akan gagal — itu justru pengaman.", Recommended: true},
 			}},
 	}}
+}
+
+// RestoreFileForm memulihkan berkas cadangan dari path mana saja, mis. hasil scp di home.
+func RestoreFileForm(dbs []string) ask.Form {
+	f := RestoreForm(syspg.BackupFile{}, dbs)
+	f.ID, f.Title = "pg-restore-file", "Pulihkan dari berkas lain"
+	file := ask.Question{ID: "file", Header: "Berkas", Kind: ask.Text, Prompt: "Path berkas cadangan?", Placeholder: "/home/budi/toko.dump",
+		Validate: syspg.ValidBackupFile,
+		Help: "Berkas .dump (pg_dump -F c) atau .sql. Formatnya dikenali dari isinya. Berkas disalin dulu ke direktori cadangan " +
+			"karena user postgres tidak bisa membaca /home; berkas aslinya tidak diubah."}
+	f.Questions = append([]ask.Question{file}, f.Questions...)
+	return f
 }
 
 // ScheduleForm adalah wizard cadangan otomatis harian.

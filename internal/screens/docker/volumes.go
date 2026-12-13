@@ -70,9 +70,12 @@ func (m *volumesModel) Keys() []key.Binding {
 func (m *volumesModel) HelpText() string {
 	return "Volume adalah penyimpanan yang umurnya terpisah dari container: container boleh dihapus dan dibuat ulang, isi volume tetap. " +
 		"Semua data yang perlu bertahan (database, upload user) harus berada di volume. " +
+		"Isi volume tersimpan di server pada kolom \"Lokasi di server\" (biasanya /var/lib/docker/volumes/NAMA/_data, hanya bisa dibaca root): " +
+		"jangan mengubah isinya langsung dari sana saat container berjalan, dan ingat folder itu ikut terhapus oleh docker volume rm atau docker compose down -v. " +
+		"Volume buatan compose diberi nama PROJECT_NAMA; kolom Project menunjukkan project asalnya. " +
 		"Network adalah jaringan privat antar container: container di satu network saling memanggil lewat nama container, " +
 		"tanpa perlu membuka port ke server. " +
-		"Command setara: docker volume ls, docker network ls, docker system df -v"
+		"Command setara: docker volume ls, docker volume inspect NAMA, docker network ls, docker system df -v"
 }
 
 func (m *volumesModel) fill() {
@@ -96,8 +99,10 @@ func (m *volumesModel) fill() {
 	}
 	m.table.Columns = []ui.Column{
 		{Title: "Volume", Width: 22, Flex: 3},
-		{Title: "Dipakai container", Width: 22, Flex: 3},
-		{Title: "Status", Width: 12, Flex: 1},
+		{Title: "Project", Width: 10, Flex: 1},
+		{Title: "Dipakai container", Width: 18, Flex: 2},
+		{Title: "Status", Width: 10},
+		{Title: "Lokasi di server", Width: 24, Flex: 3},
 	}
 	rows := make([][]string, len(m.volumes))
 	for i, v := range m.volumes {
@@ -106,11 +111,11 @@ func (m *volumesModel) fill() {
 		if len(users) == 0 {
 			status = "menganggur"
 		}
-		rows[i] = []string{v.Name, strings.Join(users, ", "), status}
+		rows[i] = []string{v.Name, v.ComposeProject(), strings.Join(users, ", "), status, v.Mountpoint}
 	}
 	m.table.SetRows(rows)
 	m.table.CellStyle = func(row, col int) lipgloss.Style {
-		if col == 2 && row < len(m.volumes) && len(sysdocker.VolumeUsers(m.volumes[row].Name, m.containers)) == 0 {
+		if col == 3 && row < len(m.volumes) && len(sysdocker.VolumeUsers(m.volumes[row].Name, m.containers)) == 0 {
 			return ui.Current.Muted
 		}
 		return lipgloss.NewStyle()
@@ -255,8 +260,15 @@ func VolumeActionForm(v sysdocker.Volume, users []string) ask.Form {
 	if len(users) > 0 {
 		inUse = "masih dipakai " + strings.Join(users, ", ") + "; hentikan & hapus containernya dulu"
 	}
+	help := ""
+	if v.Mountpoint != "" {
+		help = "Isinya tersimpan di " + v.Mountpoint + " (hanya bisa dibaca root)."
+	}
+	if p := v.ComposeProject(); p != "" {
+		help += " Dibuat oleh project compose \"" + p + "\"."
+	}
 	return ask.Form{ID: "vol-action", Title: v.Name, SkipReview: true, Questions: []ask.Question{{
-		ID: "action", Header: "Aksi", Kind: ask.Single, Prompt: "Apa yang ingin dilakukan dengan volume " + v.Name + "?",
+		ID: "action", Header: "Aksi", Kind: ask.Single, Prompt: "Apa yang ingin dilakukan dengan volume " + v.Name + "?", Help: strings.TrimSpace(help),
 		Options: []ask.Option{
 			{Value: "backup", Label: "Cadangkan isinya jadi arsip", Description: "Menyalin seluruh isi volume ke satu berkas .tar.gz di server ini.", Recommended: true},
 			{Value: "restore", Label: "Pulihkan dari arsip", Description: "Menuangkan isi arsip ke dalam volume; berkas dengan nama sama ditimpa.", Risk: risk.Dangerous},

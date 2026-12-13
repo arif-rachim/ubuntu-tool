@@ -36,6 +36,7 @@ func Groups() []Group {
 	return []Group{
 		{"🩺", i18n.GroupDiagnose, []Item{
 			{ID: "diagnose", Label: "Diagnosa berdasarkan gejala", Desc: "Disk penuh, server lambat, web tidak bisa diakses, service mati terus, dan lainnya", Phase: 16},
+			{ID: "apps", Label: "Peta aplikasi", Desc: "Apa saja yang berjalan, dari folder compose/build atau paket mana, dijalankan user siapa, port & datanya", Phase: 20},
 		}},
 		{"💻", i18n.GroupSystem, []Item{
 			{ID: "resource", Label: "Resource", Desc: "CPU, RAM, load, dan proses yang paling berat", Phase: 5},

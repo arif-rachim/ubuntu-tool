@@ -36,16 +36,17 @@ var viewNames = []string{"semua", "yang berjalan", "yang gagal"}
 
 // ListModel adalah daftar service.
 type ListModel struct {
-	env    shared.Env
-	user   bool
-	units  []systemd.Unit
-	rows   []systemd.Unit
-	loaded bool
-	err    error
-	table  ui.Table
-	filter textinput.Model
-	typing bool
-	mode   int
+	env     shared.Env
+	user    bool
+	units   []systemd.Unit
+	rows    []systemd.Unit
+	loaded  bool
+	err     error
+	table   ui.Table
+	filter  textinput.Model
+	typing  bool
+	mode    int
+	message string
 }
 
 type listMsg struct {
@@ -58,6 +59,7 @@ type listMsg struct {
 func New(env shared.Env) *ListModel {
 	fi := textinput.New()
 	fi.Prompt = "Filter: "
+	fi.Prompt = "Cari: "
 	fi.Placeholder = "nama atau deskripsi service…"
 	return &ListModel{env: env, filter: fi, table: ui.Table{Columns: []ui.Column{
 		{Title: "Service", Width: 18, Flex: 2},
@@ -84,13 +86,21 @@ func (m *ListModel) Keys() []key.Binding {
 	if m.user {
 		user = "unit sistem"
 	}
-	return []key.Binding{b("↑↓", "pilih"), b("enter", "detail & aksi"), b("/", "filter"), b("v", "tampilkan "+viewNames[(m.mode+1)%3]), b("u", user), b("r", "muat ulang")}
+	keys := []key.Binding{b("↑↓", "pilih"), b("enter", "detail & aksi"), b("/", "cari"), b("v", "tampilkan "+viewNames[(m.mode+1)%3]), b("u", user)}
+	if !m.user {
+		keys = append(keys, b("n", "pasang service baru"))
+	}
+	return append(keys, b("r", "muat ulang"))
 }
 
 func (m *ListModel) HelpText() string {
 	return "Service adalah program yang dijalankan systemd di latar belakang (web server, database, SSH). " +
 		"\"Status\" menunjukkan kondisinya sekarang; \"Saat boot\" menunjukkan apakah ia menyala otomatis saat server dinyalakan (enabled). " +
-		"static berarti tidak bisa di-enable sendiri karena dijalankan oleh unit lain. Command setara: systemctl list-units --type=service --all, systemctl --failed"
+		"static berarti tidak bisa di-enable sendiri karena dijalankan oleh unit lain. " +
+		"Tekan / untuk mencari berdasarkan nama atau deskripsi (termasuk service yang terpasang tapi belum pernah dijalankan). " +
+		"Tekan n untuk memasang aplikasimu sendiri sebagai service: systemd menjalankannya saat boot, menjalankannya lagi bila crash, dan menyimpan lognya. " +
+		"Service buatan admin bisa dihapus dari menu aksinya. " +
+		"Command setara: systemctl list-units --type=service --all, systemctl --failed"
 }
 
 func (m *ListModel) Init() tea.Cmd {
@@ -98,7 +108,7 @@ func (m *ListModel) Init() tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		units, err := systemd.List(ctx, r, user)
+		units, err := systemd.ListAll(ctx, r, user)
 		return listMsg{owner: m, units: units, err: err}
 	}
 }
@@ -110,7 +120,27 @@ func (m *ListModel) Update(msg tea.Msg) (nav.Screen, tea.Cmd) {
 			m.loaded, m.units, m.err = true, msg.units, msg.err
 			m.apply()
 		}
-	case nav.RefreshMsg, nav.ResumedMsg:
+	case nav.ResumedMsg:
+		if r, ok := msg.Result.(ask.Result); ok && r.ID == "service-new" {
+			if r.Cancelled {
+				return m, nil
+			}
+			p, err := installPlan(r.Answers)
+			if err != nil {
+				m.message = "✗ " + err.Error()
+				return m, nil
+			}
+			return m, nav.Push(runflow.Confirm(p, m.env.Deps))
+		}
+		if r, ok := msg.Result.(run.Outcome); ok && r.Approved {
+			if r.OK() {
+				m.message = "✓ " + r.Plan.Title + " berhasil."
+			} else {
+				m.message = "✗ " + r.Plan.Title + " gagal. Buka service-nya dan lihat log untuk penyebabnya."
+			}
+		}
+		return m, m.Init()
+	case nav.RefreshMsg:
 		return m, m.Init()
 	case tea.PasteMsg:
 		if m.typing {
@@ -155,6 +185,11 @@ func (m *ListModel) Update(msg tea.Msg) (nav.Screen, tea.Cmd) {
 		case "v":
 			m.mode = (m.mode + 1) % 3
 			m.apply()
+		case "n":
+			if !m.user {
+				m.message = ""
+				return m, nav.Push(ask.New(InstallForm()))
+			}
 		case "u":
 			m.user = !m.user
 			m.loaded = false
@@ -246,6 +281,9 @@ func (m *ListModel) View(width, height int) string {
 	summary := fmt.Sprintf("%d service · %d berjalan", len(m.units), running)
 	var top []string
 	top = append(top, "", " "+t.Title.Render(summary)+failedText(failed)+"   "+t.Muted.Render("menampilkan "+viewNames[m.mode]+" · command setara: systemctl list-units --type=service --all"))
+	if m.message != "" {
+		top = append(top, ui.Wrap(t.Accent.Render(m.message), width, " "))
+	}
 	if m.typing || m.filter.Value() != "" {
 		top = append(top, " "+m.filter.View())
 	}
@@ -328,6 +366,14 @@ func (m *DetailModel) Update(msg tea.Msg) (nav.Screen, tea.Cmd) {
 			if r.Cancelled {
 				return m, nil
 			}
+			if r.Answers["aksi"].Value() == actRemove {
+				p, err := systemd.RemovePlan(m.unit, m.details.Get("FragmentPath"), time.Now())
+				if err != nil {
+					m.message = "✗ " + err.Error()
+					return m, nil
+				}
+				return m, nav.Push(runflow.Confirm(p, m.env.Deps))
+			}
 			p := systemd.Plan(r.Answers["aksi"].Value(), m.unit, m.user)
 			if len(p.Steps) > 0 {
 				return m, nav.Push(runflow.Confirm(p, m.env.Deps))
@@ -358,6 +404,9 @@ func (m *DetailModel) Update(msg tea.Msg) (nav.Screen, tea.Cmd) {
 	}
 	return m, nil
 }
+
+// actRemove adalah aksi hapus service buatan admin (bukan aksi systemctl tunggal).
+const actRemove = "remove"
 
 // ActionForm menawarkan aksi yang masuk akal untuk kondisi unit saat ini.
 func ActionForm(unit string, d systemd.Details) ask.Form {
@@ -405,6 +454,11 @@ func ActionForm(unit string, d systemd.Details) ask.Form {
 	}
 	if failed || d.Int("NRestarts") > 0 {
 		add(systemd.ActResetFailed, "Bersihkan status gagal (reset-failed)", "Menghapus tanda gagal dan hitungan restart setelah masalahnya diperbaiki.", false, risk.Safe)
+	}
+	if ok, why := systemd.Removable(d.Get("FragmentPath")); ok {
+		add(actRemove, "Hapus service", "Hentikan, matikan, lalu hapus file unit "+d.Get("FragmentPath")+" (dicadangkan dulu). Program & data aplikasinya tidak ikut dihapus.", false, risk.Dangerous)
+	} else if d.Get("FragmentPath") != "" {
+		opts = append(opts, ask.Option{Value: actRemove, Label: "Hapus service", Disabled: why})
 	}
 	return ask.Form{
 		ID:    "service-action",

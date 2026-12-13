@@ -3,7 +3,9 @@ package postgres
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/user"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -16,6 +18,11 @@ import (
 
 // DefaultBackupDir adalah tempat cadangan bawaan: di luar direktori data, tetapi tetap milik postgres.
 const DefaultBackupDir = "/var/backups/postgresql"
+
+// BackupGroup adalah grup sistem yang anggotanya boleh membaca berkas cadangan tanpa sudo.
+// Direktori cadangan dibuat 2750 postgres:pgbackup dan berkasnya 0640: anggota grup bisa melihat,
+// menyalin, dan mengunduh cadangan, sementara user lain di server (www-data, aplikasi) tetap tidak bisa.
+const BackupGroup = "pgbackup"
 
 // BackupScriptPath adalah script cadangan otomatis yang dipasang ubt.
 const BackupScriptPath = "/usr/local/bin/ubt-pg-backup"
@@ -48,8 +55,76 @@ func BackupName(db string, format string, now time.Time) string {
 	return run.FileName(db) + "-" + now.Format("2006-01-02-1504") + ext
 }
 
+// DetectFormat menebak format berkas cadangan: berkas custom diawali tanda "PGDMP".
+// Bila isinya tidak bisa dibaca, tebakan memakai ekstensi (.sql = teks, selain itu custom).
+func DetectFormat(path string) string {
+	if f, err := os.Open(path); err == nil {
+		defer f.Close()
+		head := make([]byte, 5)
+		if n, _ := io.ReadFull(f, head); n == 5 {
+			if string(head) == "PGDMP" {
+				return FormatCustom
+			}
+			return FormatPlain
+		}
+	}
+	if strings.EqualFold(filepath.Ext(path), ".sql") {
+		return FormatPlain
+	}
+	return FormatCustom
+}
+
+// Access menggambarkan apakah user yang menjalankan ubt bisa membaca direktori cadangan.
+type Access struct {
+	Readable    bool // isi direktori bisa dibaca (atau direktori belum ada)
+	Exists      bool
+	GroupExists bool // grup pgbackup sudah ada
+	Member      bool // user terdaftar sebagai anggota pgbackup di /etc/group
+	Active      bool // proses ini sudah membawa grup pgbackup (berlaku setelah login ulang)
+}
+
+// NeedsRelogin: user sudah dimasukkan ke grup, tetapi sesi login ini belum membawanya.
+func (a Access) NeedsRelogin() bool { return !a.Readable && a.Member && !a.Active }
+
+// CheckAccess memeriksa akses user ke direktori cadangan. Hanya membaca.
+func CheckAccess(dir, username string) Access {
+	var a Access
+	_, err := os.ReadDir(dir)
+	switch {
+	case err == nil:
+		a.Readable, a.Exists = true, true
+	case errors.Is(err, os.ErrNotExist):
+		a.Readable = true
+	default:
+		a.Exists = true
+	}
+	g, err := user.LookupGroup(BackupGroup)
+	if err != nil {
+		return a
+	}
+	a.GroupExists = true
+	gid, _ := strconv.Atoi(g.Gid)
+	if gids, err := os.Getgroups(); err == nil {
+		for _, x := range gids {
+			if x == gid {
+				a.Active = true
+			}
+		}
+	}
+	if u, err := user.Lookup(username); err == nil {
+		if ids, err := u.GroupIds(); err == nil {
+			for _, id := range ids {
+				if id == g.Gid {
+					a.Member = true
+				}
+			}
+		}
+	}
+	return a
+}
+
 // FindBackups mencari berkas cadangan di sebuah direktori, terbaru dulu.
-// Direktori yang tidak bisa dibaca user biasa (mis. 0750 milik postgres) menghasilkan daftar kosong.
+// Direktori yang tidak bisa dibaca (user belum anggota grup pgbackup) menghasilkan daftar kosong.
 func FindBackups(dir string) []BackupFile {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -109,17 +184,91 @@ func ValidBackupFile(s string) error {
 	return nil
 }
 
-// ensureDirCommand membuat direktori cadangan milik user postgres.
-func ensureDirCommand(dir string) run.Command {
+// groupCommand membuat grup pgbackup bila belum ada.
+func groupCommand() run.Command {
 	return run.Command{
-		Title: "Siapkan direktori cadangan " + dir, Argv: []string{"install", "-d", "-m", "0750", "-o", SuperUser, "-g", SuperUser, dir}, NeedsRoot: true,
+		Title: "Siapkan grup " + BackupGroup, Argv: []string{"groupadd", "-f", "--system", BackupGroup}, NeedsRoot: true,
 		Explain: []run.Line{
-			{Token: "install -d", Meaning: "buat direktori bila belum ada (tidak error bila sudah ada)"},
-			{Token: "-m 0750 -o postgres", Meaning: "hanya user postgres dan grupnya yang bisa membaca isinya — cadangan berisi seluruh data"},
+			{Token: "groupadd --system " + BackupGroup, Meaning: "grup khusus untuk orang yang boleh membaca berkas cadangan"},
+			{Token: "-f", Meaning: "tidak error bila grupnya sudah ada"},
+		},
+		Effect: "Grup " + BackupGroup + " tersedia. Belum ada user yang otomatis menjadi anggotanya.",
+		Risk:   risk.Safe,
+	}
+}
+
+// ensureDirCommands menyiapkan grup pgbackup dan direktori cadangan 2750 postgres:pgbackup.
+func ensureDirCommands(dir string) []run.Command {
+	return []run.Command{groupCommand(), {
+		Title: "Siapkan direktori cadangan " + dir, Argv: []string{"install", "-d", "-m", "2750", "-o", SuperUser, "-g", BackupGroup, dir}, NeedsRoot: true,
+		Explain: []run.Line{
+			{Token: "install -d", Meaning: "buat direktori bila belum ada; bila sudah ada, pemilik & izinnya disamakan"},
+			{Token: "-o postgres -g " + BackupGroup, Meaning: "pg_dump (user postgres) bisa menulis; anggota grup " + BackupGroup + " bisa membaca"},
+			{Token: "-m 2750", Meaning: "user lain di server tidak bisa masuk sama sekali — cadangan berisi seluruh data; angka 2 (setgid) membuat berkas baru otomatis ikut grup " + BackupGroup},
 		},
 		Effect: "Direktori siap ditulis oleh proses pg_dump yang berjalan sebagai postgres.",
 		Risk:   risk.Safe,
+	}}
+}
+
+// groupReadCommand menjadikan satu berkas cadangan bisa dibaca anggota grup pgbackup saja.
+func groupReadCommand(path string) run.Command {
+	return run.Command{
+		Title: "Atur izin " + filepath.Base(path), Argv: []string{"chmod", "0640", path}, NeedsRoot: true,
+		Explain: []run.Line{{Token: "chmod 0640", Meaning: "postgres bisa menulis, grup " + BackupGroup + " bisa membaca, user lain tidak bisa apa-apa"}},
+		Effect:  "Anggota grup " + BackupGroup + " bisa menyalin berkas ini tanpa sudo.",
+		Risk:    risk.Safe,
 	}
+}
+
+// AccessPlan memasukkan user ke grup pgbackup dan merapikan izin direktori serta berkas cadangan
+// yang sudah ada, supaya user itu bisa melihat dan menyalin cadangan tanpa sudo.
+// username kosong (ubt berjalan sebagai root) melewati langkah usermod.
+func AccessPlan(dir, username string) run.Plan {
+	steps := ensureDirCommands(dir)
+	if username != "" && username != "root" {
+		steps = append(steps, run.Command{
+			Title: "Tambahkan " + username + " ke grup " + BackupGroup, Argv: []string{"usermod", "-aG", BackupGroup, username}, NeedsRoot: true,
+			Explain: []run.Line{
+				{Token: "usermod -aG " + BackupGroup, Meaning: "tambahkan ke grup; -a menjaga grup lain user ini tetap ada"},
+				{Token: username, Meaning: "user yang akan bisa membaca berkas cadangan"},
+			},
+			Effect: "Berlaku setelah " + username + " keluar lalu login lagi (atau menjalankan: newgrp " + BackupGroup + ").",
+			Safer:  "Masukkan hanya orang yang memang boleh melihat seluruh isi database: berkas cadangan berisi semua data dan hash password role.",
+			Risk:   risk.Caution,
+		})
+	}
+	steps = append(steps, run.Command{
+		Title: "Rapikan izin berkas cadangan yang sudah ada",
+		Argv: []string{"find", dir, "-maxdepth", "1", "-type", "f", "(", "-name", "*.dump", "-o", "-name", "*.sql", ")",
+			"-exec", "chown", SuperUser + ":" + BackupGroup, "{}", "+", "-exec", "chmod", "0640", "{}", "+"},
+		NeedsRoot: true,
+		Explain: []run.Line{
+			{Token: "find " + dir + " -maxdepth 1", Meaning: "hanya berkas langsung di direktori cadangan, tidak masuk subdirektori"},
+			{Token: "-name *.dump -o -name *.sql", Meaning: "hanya berkas cadangan"},
+			{Token: "chown postgres:" + BackupGroup + " … chmod 0640", Meaning: "cadangan lama (dulu 0600) jadi bisa dibaca grup " + BackupGroup},
+		},
+		Effect: "Cadangan lama ikut bisa dibaca anggota grup " + BackupGroup + "; user lain tetap tidak bisa.",
+		Risk:   risk.Caution,
+	})
+	return run.Plan{Title: "Atur akses grup " + BackupGroup, Steps: steps}
+}
+
+// CopyToHomePlan menyalin satu berkas cadangan ke direktori home user, milik user itu sendiri,
+// supaya mudah diunduh dengan scp/rsync atau disalin ke penyimpanan lain.
+func CopyToHomePlan(f BackupFile, home, username, group string) run.Plan {
+	dst := filepath.Join(home, run.FileName(f.Name))
+	return run.Single(run.Command{
+		Title: "Salin " + f.Name + " ke " + home, Argv: []string{"install", "-m", "0600", "-o", username, "-g", group, f.Path, dst}, NeedsRoot: true,
+		Explain: []run.Line{
+			{Token: "install -m 0600", Meaning: "salin berkas dengan izin hanya-pemilik — isinya tetap rahasia"},
+			{Token: "-o " + username + " -g " + group, Meaning: "salinannya milik " + username + ", jadi bisa diunduh tanpa sudo"},
+			{Token: dst, Meaning: "tujuan salinan; berkas dengan nama sama ditimpa"},
+		},
+		Effect: "Unduh dari laptop dengan: scp SERVER:" + dst + " .",
+		Safer:  "Hapus salinan di home setelah dipindah ke penyimpanan lain, supaya tidak ada salinan rahasia tercecer.",
+		Risk:   risk.Safe,
+	})
 }
 
 // BackupPlan membuat cadangan satu database.
@@ -149,7 +298,8 @@ func (c Client) BackupPlan(db, dir, file, format string) run.Plan {
 			"Role & password TIDAK ikut tercadang — pakai cadangan role terpisah untuk itu.",
 		explain, asPostgres(argv...))
 	dump.Safer = "Salin berkas cadangan ke server/penyimpanan lain: cadangan yang hanya ada di server yang sama ikut hilang bila servernya rusak."
-	return run.Plan{Title: "Cadangkan database " + db, Steps: []run.Command{ensureDirCommand(dir), dump}}
+	steps := append(ensureDirCommands(dir), dump, groupReadCommand(path))
+	return run.Plan{Title: "Cadangkan database " + db, Steps: steps}
 }
 
 // BackupRolesPlan mencadangkan role & password (yang tidak ikut di pg_dump per database).
@@ -161,12 +311,13 @@ func (c Client) BackupRolesPlan(dir string, now time.Time) run.Plan {
 	}
 	argv = append(argv, "-f", path)
 	dump := cmd("Cadangkan role & hak akses", risk.Caution,
-		"Berkas ini berisi definisi role beserta hash password-nya — perlakukan seperti berkas rahasia.",
+		"Berkas ini berisi definisi role beserta hash password-nya — perlakukan seperti berkas rahasia. Hanya postgres dan anggota grup "+BackupGroup+" yang bisa membacanya.",
 		[]run.Line{
 			{Token: "pg_dumpall --globals-only", Meaning: "cadangkan hal yang berlaku untuk seluruh cluster: role, password, tablespace — tanpa isi database"},
 			{Token: "-f " + path, Meaning: "berkas tujuan"},
 		}, asPostgres(argv...))
-	return run.Plan{Title: "Cadangkan role & hak akses", Steps: []run.Command{ensureDirCommand(dir), dump}}
+	steps := append(ensureDirCommands(dir), dump, groupReadCommand(path))
+	return run.Plan{Title: "Cadangkan role & hak akses", Steps: steps}
 }
 
 // RestorePlan memulihkan cadangan ke sebuah database.
@@ -210,6 +361,42 @@ func (c Client) RestorePlan(file, db string, custom, dropFirst bool) run.Plan {
 	return run.Single(out)
 }
 
+// StagedName adalah nama salinan berkas luar di direktori cadangan: namaasli-2026-12-13-101500.dump.
+func StagedName(src string, now time.Time) string {
+	base := run.FileName(src)
+	ext := filepath.Ext(base)
+	if ext == "" {
+		ext = ".dump"
+	}
+	return strings.TrimSuffix(base, filepath.Ext(base)) + "-" + now.Format("2006-01-02-150405") + ext
+}
+
+// RestoreFilePlan memulihkan berkas dari mana saja (mis. hasil scp di home). User postgres biasanya
+// tidak bisa membaca /home/*, jadi berkas di luar direktori cadangan disalin dulu ke sana
+// (milik postgres:pgbackup, 0640) lalu dipulihkan dari salinan itu.
+func (c Client) RestoreFilePlan(src, dir, db string, custom, dropFirst bool, now time.Time) run.Plan {
+	src = filepath.Clean(src)
+	if filepath.Dir(src) == filepath.Clean(dir) {
+		return c.RestorePlan(src, db, custom, dropFirst)
+	}
+	staged := filepath.Join(dir, StagedName(src, now))
+	stage := run.Command{
+		Title: "Salin " + filepath.Base(src) + " ke direktori cadangan",
+		Argv:  []string{"install", "-m", "0640", "-o", SuperUser, "-g", BackupGroup, src, staged}, NeedsRoot: true,
+		Explain: []run.Line{
+			{Token: src, Meaning: "berkas sumber; user postgres biasanya tidak boleh membaca isi /home, jadi tidak dipakai langsung"},
+			{Token: "-o postgres -g " + BackupGroup + " -m 0640", Meaning: "salinannya bisa dibaca pg_restore/psql dan anggota grup " + BackupGroup},
+			{Token: staged, Meaning: "salinan; tetap ada setelah pemulihan sehingga muncul di daftar cadangan"},
+		},
+		Effect: "Berkas asli tidak diubah.",
+		Risk:   risk.Safe,
+	}
+	restore := c.RestorePlan(staged, db, custom, dropFirst)
+	steps := append(ensureDirCommands(dir), stage)
+	steps = append(steps, restore.Steps...)
+	return run.Plan{Title: restore.Title, Steps: steps}
+}
+
 // BackupSchedule adalah isi wizard cadangan otomatis.
 type BackupSchedule struct {
 	Databases []string
@@ -224,8 +411,9 @@ func (s BackupSchedule) Script() string {
 	b.WriteString(`#!/bin/bash
 # Dibuat oleh ubt — cadangan otomatis PostgreSQL.
 # Dijalankan sebagai user postgres lewat jadwal di /etc/cron.d.
+# Berkas dibuat 0640 dan ikut grup ` + BackupGroup + ` (direktori setgid): anggota grup bisa membaca, user lain tidak.
 set -euo pipefail
-umask 077
+umask 027
 
 DIR=` + run.QuoteShell(s.Dir) + `
 KEEP=` + strconv.Itoa(s.KeepDays) + `
@@ -247,6 +435,10 @@ echo "cadangan selesai: $(ls -1 "$DIR" | wc -l) berkas di $DIR"
 `)
 	return b.String()
 }
+
+// PrepareCommands menyiapkan grup & direktori cadangan sebelum jadwal pertama berjalan:
+// user postgres tidak berhak membuat direktori di /var/backups sendiri.
+func (s BackupSchedule) PrepareCommands() []run.Command { return ensureDirCommands(s.Dir) }
 
 // ScriptCommand menulis script cadangan otomatis.
 func (s BackupSchedule) ScriptCommand() run.Command {

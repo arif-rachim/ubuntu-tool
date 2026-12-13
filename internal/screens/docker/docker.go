@@ -449,11 +449,17 @@ func ContainerActionForm(ct sysdocker.Container) ask.Form {
 		{Value: "inspect", Label: "Periksa & diagnosa", Description: "Kenapa restart terus / kenapa berhenti, setting apa yang dipakai, dan buat ulang dengan image terbaru."},
 		{Value: "rm", Label: "Hapus container", Description: "File di dalam container (di luar volume) hilang permanen.", Risk: risk.Dangerous},
 	}
-	if p := ct.ComposeProject(); p != "" {
-		opts[4].Description += " Bagian project compose \"" + p + "\"."
+	help := ""
+	if cp := ct.Compose(); cp.Project != "" {
+		opts[4].Description += " Bagian project compose \"" + cp.Project + "\"."
+		help = "Dibuat oleh docker compose (project " + cp.Project + ")."
+		if cp.Dir != "" {
+			help += " Folder compose: " + cp.Dir + "."
+		}
+		help += " Perubahan permanen sebaiknya lewat file compose-nya: " + cp.ComposeCommand("up -d")
 	}
 	return ask.Form{ID: "ctr-action", Title: ct.Name(), SkipReview: true, Questions: []ask.Question{
-		{ID: "action", Header: "Aksi", Kind: ask.Single, Prompt: "Apa yang ingin dilakukan dengan " + ct.Name() + " (" + ct.Image + ")?", Options: opts},
+		{ID: "action", Header: "Aksi", Kind: ask.Single, Prompt: "Apa yang ingin dilakukan dengan " + ct.Name() + " (" + ct.Image + ")?", Options: opts, Help: help},
 		{ID: "image", Header: "Image", Kind: ask.Text, Prompt: "Nama image baru?", Placeholder: "namaku/" + ct.Name() + ":v1",
 			Help:     "Format NAMA:TAG dengan huruf kecil. Tag membantu membedakan versi, mis. :v1, :2026-09-16.",
 			Validate: sysdocker.ValidImage, When: func(a ask.Answers) bool { return a["action"].Value() == "commit" }},
