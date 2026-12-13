@@ -17,6 +17,7 @@ import (
 	"github.com/arif-rachim/ubuntu-tool/internal/diagnose"
 	"github.com/arif-rachim/ubuntu-tool/internal/i18n"
 	"github.com/arif-rachim/ubuntu-tool/internal/nav"
+	appscreen "github.com/arif-rachim/ubuntu-tool/internal/screens/apps"
 	"github.com/arif-rachim/ubuntu-tool/internal/screens/demo"
 	diagscreen "github.com/arif-rachim/ubuntu-tool/internal/screens/diagnose"
 	"github.com/arif-rachim/ubuntu-tool/internal/screens/disk"
@@ -45,6 +46,7 @@ Pemakaian:
   ubt                               buka menu interaktif
   ubt doctor [--json]               periksa program yang dibutuhkan tiap modul
   ubt ports [--json]                daftar port yang sedang listening dan prosesnya
+  ubt apps [--json]                 peta aplikasi: asal (compose/folder build/paket), user, port, data
   ubt history [--last N] [--json]   command yang pernah dijalankan lewat ubt
   ubt history export [--last N]     ekspor riwayat jadi script bash (ke stdout)
   ubt version [--json]              tampilkan versi
@@ -81,6 +83,8 @@ func run(args []string, stdout, stderr io.Writer, interactive bool) int {
 		return cli.Doctor(args[1:], stdout, stderr)
 	case "ports":
 		return cli.Ports(args[1:], stdout, stderr)
+	case "apps":
+		return cli.Apps(args[1:], stdout, stderr)
 	case "history":
 		return cli.History(args[1:], stdout, stderr)
 	case "help", "--help", "-h":
@@ -128,6 +132,7 @@ func openers(env shared.Env) map[string]func() nav.Screen {
 		},
 		"network":  func() nav.Screen { return network.New(env, open) },
 		"ports":    func() nav.Screen { return ports.New(env) },
+		"apps":     func() nav.Screen { return appscreen.New(env) },
 		"resource": func() nav.Screen { return resource.New(env) },
 		"disk":     func() nav.Screen { return disk.New(env) },
 		"logs":     func() nav.Screen { return logs.New(env) },

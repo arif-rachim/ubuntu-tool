@@ -16,6 +16,7 @@ import (
 	"github.com/arif-rachim/ubuntu-tool/internal/diagnose"
 	"github.com/arif-rachim/ubuntu-tool/internal/nav"
 	"github.com/arif-rachim/ubuntu-tool/internal/run"
+	appscreen "github.com/arif-rachim/ubuntu-tool/internal/screens/apps"
 	diagscreen "github.com/arif-rachim/ubuntu-tool/internal/screens/diagnose"
 	diskscreen "github.com/arif-rachim/ubuntu-tool/internal/screens/disk"
 	dockerscreen "github.com/arif-rachim/ubuntu-tool/internal/screens/docker"
@@ -103,7 +104,7 @@ func readOnly(argv []string) bool {
 	case "docker":
 		s := sub(args)
 		return oneOf(s, "info", "ps", "images", "version", "logs", "inspect", "stats") ||
-			(s == "system" && len(args) > 1 && args[1] == "df") || (s == "compose" && len(args) > 1 && args[1] == "version") ||
+			(s == "system" && len(args) > 1 && args[1] == "df") || (s == "compose" && len(args) > 1 && (args[1] == "version" || args[1] == "config")) ||
 			((s == "volume" || s == "network") && len(args) > 1 && args[1] == "ls")
 	case "runuser":
 		// Modul PostgreSQL membaca sebagai user postgres; yang dinilai adalah perintah setelah "--".
@@ -243,6 +244,7 @@ func TestDaftarReadOnlyTidakTerlaluLonggar(t *testing.T) {
 		{"crontab", "-r"}, {"swapon", "/swapfile"}, {"snap", "remove", "x"}, {"ssh-keygen", "-t", "ed25519"},
 		{"rm", "-f", "x"}, {"kill", "1"}, {"tee", "x"}, {"certbot", "renew"},
 		{"docker", "volume", "rm", "x"}, {"docker", "network", "rm", "x"}, {"docker", "push", "x"}, {"docker", "load", "-i", "x.tar"},
+		{"docker", "compose", "up", "-d"}, {"docker", "compose", "down"},
 		{"runuser", "-u", "postgres", "--", "dropdb", "toko"}, {"runuser", "-u", "postgres", "--", "psql", "-c", "DROP TABLE x"},
 		{"psql", "-c", "UPDATE x SET y = 1"}, {"psql", "-f", "restore.sql"}, {"pg_ctlcluster", "17", "main", "restart"},
 		{"psql", "-c", "COPY (SELECT 1) TO '/tmp/keluar.csv'"}, {"psql", "-c", "COPY pesanan FROM STDIN WITH CSV"},
@@ -327,6 +329,7 @@ func TestMembukaLayarHanyaMembaca(t *testing.T) {
 		open := func(string) nav.Screen { return nil }
 		screens := map[string]nav.Screen{
 			"ports":            portscreen.New(env),
+			"apps":             appscreen.NewWithDocker(env, sysdocker.Client{Bin: "/usr/bin/docker"}),
 			"resource":         resscreen.New(env),
 			"disk":             diskscreen.New(env),
 			"logs":             logscreen.New(env),

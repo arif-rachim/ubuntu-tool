@@ -30,6 +30,7 @@
 | Group | Module | Examples of what you can do |
 |---|---|---|
 | 🩺 Diagnosis | Symptom-based diagnosis | Full disk, slow server, service crash loop, failed SSH login, broken after an update, general health check |
+| | App map | Everything running on the server and where it comes from: docker compose folder and files, build folder (Dockerfile), image registry or source URL, systemd unit file or apt package, the user it runs as, ports, working folder and data; flags apps that will not come back after a reboot, run as root, or publish Docker ports past ufw |
 | 💻 System | Resources | CPU/RAM/load/IO pressure explained, heaviest processes, renice and stop processes |
 | | Disk & storage | What is using space, deleted files still held open, guided clean-up, swapfile |
 | | Logs | Errors since boot, logs per service, follow logs live |
@@ -83,6 +84,7 @@ sudo make install     # installs to /usr/local/bin/ubt
 ubt                               # interactive menu
 ubt doctor [--json]               # which programs each module needs, and their apt packages
 ubt ports [--json]                # listening ports, their processes and open connections
+ubt apps [--json]                 # app map: origin (compose/build folder/package), user, ports, data
 ubt history [--last N] [--json]   # commands previously run through ubt
 ubt history export --last 20 > setup-server.sh
 ubt version [--json]
