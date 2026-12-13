@@ -22,6 +22,15 @@ if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
 	exit 1
 fi
 
+if [[ "$publish" == "--publish" ]]; then
+	# Workflow rilis menolak tag yang commit-nya belum ada di main; periksa di sini supaya gagal lebih awal.
+	git fetch -q origin main
+	if ! git merge-base --is-ancestor HEAD origin/main; then
+		echo "HEAD belum ada di origin/main; merge dulu, lalu jalankan dari main" >&2
+		exit 1
+	fi
+fi
+
 make all
 rm -rf dist
 make build-all VERSION="$tag"

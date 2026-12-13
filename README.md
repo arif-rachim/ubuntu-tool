@@ -123,8 +123,21 @@ Automatic build and release (`.github/workflows/release.yml`):
 | Trigger | Result |
 |---|---|
 | push to `main` | the `nightly` pre-release is updated (amd64/arm64 binaries + `SHA256SUMS`) |
-| push a `vX.Y.Z` tag | a `ubt vX.Y.Z` release with generated release notes |
+| push a `vX.Y.Z` tag | a `ubt vX.Y.Z` release with generated release notes, marked as latest |
+| push a `vX.Y.Z-rc.1` tag (anything after `-`) | a pre-release that does not replace the latest release |
 | Actions → Release → *Run workflow* | updates `nightly` manually |
+
+Creating a tag in any of these ways publishes a release automatically:
+
+```bash
+make release TAG=v0.1.0 PUBLISH=1      # local build + checks, then pushes the tag
+```
+
+```bash
+git tag -a v0.1.0 -m "ubt v0.1.0" && git push origin v0.1.0
+```
+
+or on GitHub: *Releases → Draft a new release → choose a new tag*; the workflow then attaches the binaries to that release. The tagged commit must already be on `main`, the tag must look like `vX.Y.Z` or `vX.Y.Z-suffix`, and the binary must report the same version, otherwise nothing is published. Tags created by another workflow with `GITHUB_TOKEN` do not trigger it (a GitHub rule).
 
 Every build runs gofmt, vet and `go test -race` first; binaries are not published if the tests fail. CI (`.github/workflows/ci.yml`) runs on pushes to `main` and `claude/**` branches and on pull requests.
 
